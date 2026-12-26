@@ -721,15 +721,18 @@ async function pageLeaves(el, params) {
   };
   el.replaceChildren(
     pageHead('Leave requests'),
+    isPayrollLogin() ? '' : await leaveApproversCard(),
     h('div', { class: 'toolbar' }, h('select', { onchange: (e) => go('leaves', { status: e.target.value }), 'aria-label': 'Status' },
       [['', 'All'], ['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['cancelled', 'Cancelled']]
         .map(([v, l]) => h('option', { value: v, selected: v === status }, l)))),
     table([
-      { label: 'Employee', render: (l) => h('div', {}, h('strong', {}, l.name), h('div', { class: 'small muted' }, l.code)) },
+      { label: 'Employee', render: (l) => h('div', {}, h('strong', {}, l.name), h('div', { class: 'small muted' }, `${l.code}${l.branch_name ? ` · ${l.branch_name}` : ''}`)) },
       { label: 'Dates', render: (l) => (l.from_date === l.to_date ? fmtDate(l.from_date) : `${fmtDate(l.from_date)} → ${fmtDate(l.to_date)}`) },
       { label: 'Type', render: (l) => (l.comp_off ? badge('Comp-off', 'info') : l.leave_type === 'paid' ? 'Paid' : 'Unpaid') },
       { label: 'Reason', render: (l) => l.reason || '—' },
-      { label: 'Status', render: (l) => badge(l.status, statusKind[l.status]) },
+      { label: 'Status', render: (l) => h('div', {}, badge(l.status, statusKind[l.status]),
+        l.decided_by_name && ['approved', 'rejected'].includes(l.status)
+          ? h('div', { class: 'small muted' }, `by ${l.decided_by_name}${l.decided_by_approver ? ' (leave approver)' : ''}`) : '') },
       { label: '', render: (l) => (l.status === 'cancelled' ? '' : h('div', { class: 'row' },
         l.status !== 'approved' ? h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Approve') : '',
         l.status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Reject') : '')) },
@@ -748,6 +751,45 @@ async function pageLeaves(el, params) {
       { label: 'Comp-off left', class: 'num', render: (r) => h('strong', { style: r.comp_off.balance > 0 ? { color: 'var(--ok)' } : null }, n(r.comp_off.balance)) },
     ], sum.rows, { empty: 'No employees.' }),
     h('p', { class: 'small muted' }, 'Days of approved leave (and days you marked as leave in the register) from the day each employee started using the app, counted the same way as payroll. Comp-off: each full day worked on a weekly off earns 1 paid day off (½ for a half day), taken on a working day; pending and approved comp-off requests count as used. Staff see their own numbers on their Leaves tab.'));
+}
+
+/** Who approves leave for which location (one person can cover several locations). */
+async function leaveApproversCard() {
+  const [list] = await Promise.all([api('GET', '/api/admin/leave-approvers'), loadBranches(), loadEmployees()]);
+  const covered = new Set(list.flatMap((a) => a.branches.map((b) => b.id)));
+  const uncovered = A.branches.filter((b) => b.active && !covered.has(b.id));
+  const editApprover = (a) => formDialog({
+    title: a ? `Leave approver · ${a.name}` : 'Add a leave approver',
+    fields: [
+      a ? null : { name: 'employee_id', label: 'Employee', type: 'select', required: true,
+        options: bySite(A.employees.filter((e) => e.active && !list.some((x) => x.employee_id === e.id))).map((e) => ({ value: e.id, label: `${e.name} (${e.code}) — ${e.branch_name}` })) },
+      { name: 'branch_ids', label: 'Approves leave for staff of', type: 'checks', value: (a?.branches || []).map((b) => String(b.id)),
+        options: A.branches.filter((b) => b.active).map((b) => ({ value: String(b.id), label: b.name })) },
+    ].filter(Boolean),
+    submitLabel: 'Save',
+    async onSubmit(v) {
+      const empId = a ? a.employee_id : Number(v.employee_id);
+      if (!v.branch_ids.length) throw new Error('Tick at least one location (or use Remove).');
+      await api('PUT', `/api/admin/leave-approvers/${empId}`, { branch_ids: v.branch_ids.map(Number) });
+      toast('Leave approver saved. They approve requests in the Leaves tab of their staff app.');
+      route();
+      return true;
+    },
+  });
+  return h('div', { class: 'card', style: { marginBottom: '16px' } },
+    h('div', { class: 'spread' }, h('h2', {}, 'Leave approvers'), h('button', { class: 'btn btn-sm btn-primary', onclick: () => editApprover(null) }, '+ Add leave approver')),
+    h('p', { class: 'small muted' }, 'Employees who approve or reject leave for the staff of their locations, from the Leaves tab of their own staff app. They see only those leave requests — nothing else — and never decide their own. You can still decide or change any request here.'),
+    list.length ? table([
+      { label: 'Approver', render: (a) => h('div', {}, h('strong', {}, a.name), h('div', { class: 'small muted' }, a.code), a.active ? '' : badge('inactive', 'neutral')) },
+      { label: 'Locations', render: (a) => a.branches.map((b) => b.name).join(', ') },
+      { label: '', render: (a) => h('div', { class: 'row' },
+        h('button', { class: 'btn btn-sm', onclick: () => editApprover(a) }, 'Edit'),
+        h('button', { class: 'btn btn-sm', onclick: async (e) => {
+          if (!(await confirmDialog(`Remove ${a.name} as a leave approver?`, 'They will no longer see or decide leave requests. Decisions they already made stay.', 'Remove'))) return;
+          if (await run(() => api('PUT', `/api/admin/leave-approvers/${a.employee_id}`, { branch_ids: [] }), e.currentTarget)) { toast(`${a.name} is no longer a leave approver`); route(); }
+        } }, 'Remove')) },
+    ], list) : h('p', { class: 'muted' }, 'No leave approvers yet — all requests come to you.'),
+    uncovered.length && list.length ? h('p', { class: 'small', style: { color: 'var(--warn)', marginTop: '8px' } }, `No approver yet for: ${uncovered.map((b) => b.name).join(', ')} — those requests come only to you.`) : '');
 }
 
 // ---------------------------------------------------------------- employees

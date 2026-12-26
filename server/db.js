@@ -164,6 +164,13 @@ CREATE TABLE IF NOT EXISTS leave_requests (
   created_at  INTEGER NOT NULL
 );
 
+-- Employees who approve leave for the staff of a location (one person can cover several locations).
+CREATE TABLE IF NOT EXISTS leave_approvers (
+  employee_id INTEGER NOT NULL REFERENCES employees(id),
+  branch_id   INTEGER NOT NULL REFERENCES branches(id),
+  PRIMARY KEY (employee_id, branch_id)
+);
+
 CREATE TABLE IF NOT EXISTS holidays (
   id        INTEGER PRIMARY KEY,
   date      TEXT NOT NULL,
@@ -299,6 +306,10 @@ function migrate(db) {
   if (!adminCols.includes('role')) {
     // 'full' = everything; 'salary' = salaries, pay items, advances, bonus/deductions and the salary sheet only.
     db.exec("ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT 'full'");
+  }
+  if (!db.prepare('PRAGMA table_info(leave_requests)').all().some((c) => c.name === 'decided_by_employee')) {
+    // Set when a leave approver (an employee) decided the request instead of an admin.
+    db.exec('ALTER TABLE leave_requests ADD COLUMN decided_by_employee INTEGER REFERENCES employees(id)');
   }
   if (!db.prepare('PRAGMA table_info(audit_log)').all().some((c) => c.name === 'actor_name')) {
     db.exec('ALTER TABLE audit_log ADD COLUMN actor_name TEXT');

@@ -151,7 +151,8 @@ function renderShell() {
   const tabs = TABS;
   const bar = h('nav', { class: 'tabbar', style: { gridTemplateColumns: `repeat(${tabs.length}, 1fr)` } }, tabs.map(([key, ico, label]) =>
     h('button', { class: S.tab === key ? 'active' : '', onclick: () => { S.tab = key; renderShell(); } },
-      h('span', { class: 'ico', 'aria-hidden': 'true' }, ico), label)));
+      h('span', { class: 'ico', 'aria-hidden': 'true' }, ico, key === 'leaves' && S.me.approvals_pending
+        ? h('span', { class: 'tab-count', 'aria-label': `${S.me.approvals_pending} to approve` }, String(S.me.approvals_pending)) : ''), label)));
   const missing = S.me.profile_missing || [];
   root.replaceChildren(
     PREVIEW_ID ? h('div', { class: 'preview-banner' }, `👁 Preview of ${S.me.employee.name}'s app · read-only`) : '',
@@ -185,6 +186,8 @@ async function renderHome(main) {
     : t.allowed.map((kind) =>
       h('button', { class: 'btn btn-primary punch-btn', onclick: () => punchFlow(kind, t) }, PUNCH_LABEL[kind],
         kind === 'OUT' && t.day.first_in ? h('div', { class: 'small', style: { fontWeight: 400 } }, `You punched in at ${t.day.first_in}${t.work_date !== todayIST() ? ` on ${fmtDate(t.work_date)}` : ''}`) : '')),
+    S.me.approvals_pending ? h('button', { class: 'btn btn-block', style: { marginTop: '12px' }, onclick: () => { S.tab = 'leaves'; renderShell(); } },
+      `📋 ${S.me.approvals_pending} leave request${S.me.approvals_pending === 1 ? '' : 's'} waiting for your approval →`) : '',
     t.missed_out && !t.on_duty ? h('div', { class: 'profile-block', style: { marginTop: '12px' } },
       h('strong', {}, `⚠ You did not punch out on ${fmtDate(t.missed_out.date)}.`),
       h('p', { class: 'small' }, 'Punch Out closes at midnight, so that day is marked as a half day. Your case will be reviewed by the admin at the end of the month. Always punch out at your site before you leave.')) : '',
@@ -232,6 +235,37 @@ async function renderHome(main) {
       actions),
     h('div', { class: 'card' }, h('h2', {}, t.work_date === todayIST() ? 'Today' : `Shift of ${fmtDate(t.work_date)}`), facts),
     h('div', { class: 'card' }, h('h2', {}, 'Punches'), timeline));
+}
+
+/** For leave approvers: requests from staff at their locations, to approve or reject. */
+function approvalsCard(appr, refresh) {
+  const kindOf = (l) => (l.comp_off ? 'Comp-off' : l.leave_type === 'paid' ? 'Paid leave' : 'Unpaid leave');
+  const when = (l) => (l.from_date === l.to_date ? fmtDate(l.from_date) : `${fmtDate(l.from_date)} → ${fmtDate(l.to_date)}`);
+  const decide = (l, status) => async (e) => {
+    if (await run(() => api('POST', `${EMP}/approvals/${l.id}/decision`, { status }), e.currentTarget)) {
+      toast(`${l.name}: leave ${status}`);
+      refresh();
+    }
+  };
+  return h('div', { class: 'card', style: { borderColor: 'var(--primary)' } },
+    h('h2', {}, `📋 Leave requests to approve (${appr.pending.length})`),
+    h('p', { class: 'small muted' }, `You approve leave for: ${appr.locations.join(', ')}.`),
+    appr.pending.length
+      ? h('ul', { class: 'reason-list' }, appr.pending.map((l) => h('li', {},
+        h('div', { class: 'spread' }, h('strong', {}, l.name), h('span', { class: 'small muted' }, l.branch_name)),
+        h('div', {}, `${when(l)} · ${l.days} working day${l.days === 1 ? '' : 's'} · ${kindOf(l)}`),
+        l.reason ? h('div', { class: 'small muted' }, `“${l.reason}”`) : '',
+        h('div', { class: 'row', style: { marginTop: '8px' } },
+          h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Approve'),
+          h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Reject')))))
+      : h('p', { class: 'muted' }, 'Nothing waiting. 🎉'),
+    appr.recent.length ? h('details', { style: { marginTop: '8px' } }, h('summary', { class: 'small' }, `Recently decided (${appr.recent.length})`),
+      h('ul', { class: 'reason-list' }, appr.recent.map((l) => h('li', {},
+        h('div', { class: 'spread' }, h('span', {}, h('strong', {}, l.name), ` · ${when(l)}`), badge(l.status, l.status === 'approved' ? 'ok' : 'bad')),
+        h('div', { class: 'small muted' }, `${kindOf(l)}${l.decided_by_name ? ` · by ${l.decided_by_name}` : ''}`),
+        h('div', { class: 'row', style: { marginTop: '6px' } },
+          l.status !== 'approved' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'approved') }, 'Change to approved') : '',
+          l.status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Change to rejected') : ''))))) : '');
 }
 
 function visitFlow(today) {
@@ -539,12 +573,22 @@ function dayDetails(d) {
 // ---------------------------------------------------------------- leaves
 
 async function renderLeaves(main) {
-  const [list, sum] = await Promise.all([run(() => api('GET', `${EMP}/leaves`)), run(() => api('GET', `${EMP}/leave-summary`))]);
+  const approver = (S.me.approver_locations || []).length > 0;
+  const [list, sum, appr] = await Promise.all([run(() => api('GET', `${EMP}/leaves`)), run(() => api('GET', `${EMP}/leave-summary`)),
+    approver ? run(() => api('GET', `${EMP}/approvals`)) : null]);
   if (!list || !sum) return;
   const kind = { pending: 'warn', approved: 'ok', rejected: 'bad', cancelled: 'neutral' };
+  if (appr) {
+    // Keep the count on the Leaves tab in step with what is actually waiting.
+    S.me.approvals_pending = appr.pending.length;
+    const ico = document.querySelector('.tabbar button.active .ico');
+    ico?.querySelector('.tab-count')?.remove();
+    if (ico && appr.pending.length) ico.append(h('span', { class: 'tab-count' }, String(appr.pending.length)));
+  }
   main.replaceChildren(
     h('div', { class: 'spread', style: { marginBottom: '12px' } }, h('h1', {}, 'Leaves'),
       h('button', { class: 'btn btn-primary', onclick: () => requestLeave(sum.comp_off.balance) }, '+ Request leave')),
+    appr ? approvalsCard(appr, () => renderShell()) : '',
     h('div', { class: 'card' }, h('h2', {}, 'Comp-off'),
       h('div', { class: 'stats' }, stat(sum.comp_off.earned, 'Earned'), stat(sum.comp_off.used, 'Used / requested'), stat(sum.comp_off.balance, 'Left to take')),
       h('p', { class: 'small muted' }, 'Each full day you work on your weekly off earns 1 paid day off (½ for a half day). Take it on a working day: Request leave → Comp-off.'),

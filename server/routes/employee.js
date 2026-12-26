@@ -2,6 +2,7 @@
 const express = require('express');
 const { getSettings } = require('../db');
 const { shiftEndMs, computeRange, summarize, leaveTotals, compOffBalance, workingDays } = require('../attendance');
+const { decideLeave, approverBranches, requestForApprover } = require('../leaves');
 const { employeeSalary } = require('../payroll');
 const {
   bad, HttpError, istDate, istTime, haversineMeters, fmtKm, decodeDataUrl, requireDate, requireMonth, daysInMonth, hashSecret,
@@ -57,6 +58,42 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
     });
   }
 
+  /** Leave requests from staff at the approver's locations (never their own). */
+  function approvalRows(approverId, where, limit = 200, order = 'l.from_date') {
+    return db.prepare(
+      `SELECT l.id, l.from_date, l.to_date, l.leave_type, l.comp_off, l.reason, l.status, l.created_at, l.decided_at,
+         e.id AS employee_id, e.code, e.name, b.name AS branch_name, COALESCE(a.name, de.name) AS decided_by_name
+       FROM leave_requests l JOIN employees e ON e.id = l.employee_id JOIN branches b ON b.id = e.branch_id
+       LEFT JOIN admins a ON a.id = l.decided_by LEFT JOIN employees de ON de.id = l.decided_by_employee
+       WHERE ${where} AND l.employee_id != ? AND e.branch_id IN (SELECT branch_id FROM leave_approvers WHERE employee_id = ?)
+       ORDER BY ${order} LIMIT ?`,
+    ).all(approverId, approverId, limit);
+  }
+
+  // Leave approvers see and decide requests from staff at their locations, from their staff app.
+  r.get('/approvals', (req, res) => {
+    const locations = approverBranches(db, req.employee.id);
+    if (!locations.length) throw new HttpError(403, 'You are not a leave approver.');
+    const withDays = (l) => {
+      const emp = db.prepare('SELECT * FROM employees WHERE id = ?').get(l.employee_id);
+      return { ...l, days: workingDays(db, emp, l.from_date, l.to_date).length };
+    };
+    const since = ctx.now() - 45 * 86400000;
+    res.json({
+      locations: locations.map((b) => b.name),
+      pending: approvalRows(req.employee.id, "l.status = 'pending'").map(withDays),
+      recent: approvalRows(req.employee.id, `l.status IN ('approved', 'rejected') AND l.decided_at > ${Number(since)}`, 30, 'l.decided_at DESC, l.id DESC').map(withDays),
+    });
+  });
+
+  r.post('/approvals/:id/decision', (req, res) => {
+    const status = req.body?.status;
+    const l = requestForApprover(db, req.employee.id, Number(req.params.id));
+    decideLeave(ctx, l.id, status, { employeeId: req.employee.id });
+    ctx.audit(req, `leave.${status}`, { id: l.id, employee_id: l.employee_id, by_approver: req.employee.code });
+    res.json({ ok: true });
+  });
+
   r.get('/me', (req, res) => {
     const branch = db.prepare('SELECT id, name, address, field_visits FROM branches WHERE id = ?').get(req.employee.branch_id);
     const settings = getSettings(db);
@@ -70,6 +107,9 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
       company_name: settings.company_name,
       // The admin lent them payroll access: they open it from the More tab with this same login.
       payroll_access: !preview && !!db.prepare('SELECT 1 FROM admins WHERE employee_id = ?').get(req.employee.id),
+      // Leave approver: the locations they approve leave for, and how many requests are waiting.
+      approver_locations: approverBranches(db, req.employee.id).map((b) => b.name),
+      approvals_pending: approvalRows(req.employee.id, "l.status = 'pending'").length,
       late_warnings: settings.late_warnings,
       late_max_minutes: settings.late_max_minutes,
       late_out_minutes: settings.late_out_minutes,

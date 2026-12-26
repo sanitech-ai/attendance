@@ -309,3 +309,5 @@ a.stat.active .l { color: var(--primary); font-weight: 600; }
 .reason-list li { padding: 8px 0; border-bottom: 1px solid var(--border, #e5e7eb); }
 .reason-list li:last-child { border-bottom: 0; }
 td.col-name, th.col-name { min-width: 200px; }
+.tabbar button .ico { position: relative; }
+.tab-count { position: absolute; top: -6px; right: -12px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bad, #b42318); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }

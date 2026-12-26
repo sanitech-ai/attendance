@@ -1,8 +1,9 @@
 'use strict';
 const express = require('express');
 const { getSettings, tx } = require('../db');
-const { computeRange, summarize, leaveTotals, compOffBalance, workingDays } = require('../attendance');
+const { computeRange, summarize, leaveTotals, compOffBalance } = require('../attendance');
 const { computePayroll } = require('../payroll');
+const { decideLeave } = require('../leaves');
 const { planImport, randomPin } = require('../importer');
 const { resolveMapsLink, placeName } = require('../maps');
 const {
@@ -448,6 +449,7 @@ module.exports = function adminRoutes(ctx) {
       db.prepare('UPDATE punches SET branch_id = NULL WHERE branch_id = ?').run(b.id);
       db.prepare('DELETE FROM holidays WHERE branch_id = ?').run(b.id);
       db.prepare('DELETE FROM employee_locations WHERE branch_id = ?').run(b.id);
+      db.prepare('DELETE FROM leave_approvers WHERE branch_id = ?').run(b.id);
       db.prepare('DELETE FROM branch_links WHERE branch_id = ? OR other_id = ?').run(b.id, b.id);
       db.prepare('DELETE FROM branches WHERE id = ?').run(b.id);
     });
@@ -666,6 +668,8 @@ module.exports = function adminRoutes(ctx) {
         db.prepare(`DELETE FROM ${table} WHERE employee_id IN (${marks})`).run(...ids);
       }
       db.prepare(`DELETE FROM verifications WHERE manager_id IN (${marks})`).run(...ids);
+      db.prepare(`DELETE FROM leave_approvers WHERE employee_id IN (${marks})`).run(...ids);
+      db.prepare(`UPDATE leave_requests SET decided_by_employee = NULL WHERE decided_by_employee IN (${marks})`).run(...ids);
       db.prepare(`DELETE FROM sessions WHERE kind = 'employee' AND user_id IN (${marks})`).run(...ids);
       db.prepare(`DELETE FROM employees WHERE id IN (${marks})`).run(...ids);
     });
@@ -1306,26 +1310,47 @@ module.exports = function adminRoutes(ctx) {
   r.get('/leaves', (req, res) => {
     const status = req.query.status;
     res.json(db.prepare(
-      `SELECT l.*, e.code, e.name FROM leave_requests l JOIN employees e ON e.id = l.employee_id
+      `SELECT l.*, e.code, e.name, b.name AS branch_name, COALESCE(a.name, de.name) AS decided_by_name, l.decided_by_employee IS NOT NULL AS decided_by_approver
+       FROM leave_requests l JOIN employees e ON e.id = l.employee_id LEFT JOIN branches b ON b.id = e.branch_id
+       LEFT JOIN admins a ON a.id = l.decided_by LEFT JOIN employees de ON de.id = l.decided_by_employee
        ${status ? 'WHERE l.status = ?' : ''} ORDER BY l.status = 'pending' DESC, l.from_date DESC LIMIT 300`,
     ).all(...(status ? [String(status)] : [])));
   });
 
   r.post('/leaves/:id/decision', (req, res) => {
-    const { status } = req.body || {};
-    if (!['approved', 'rejected'].includes(status)) throw bad('Status must be approved or rejected');
-    const l = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id(req.params.id));
-    if (!l) throw notFound();
-    if (!['pending', 'approved', 'rejected'].includes(l.status)) throw bad('This request was cancelled');
-    for (const m of new Set([l.from_date.slice(0, 7), l.to_date.slice(0, 7)])) assertMonthOpen(db, m);
-    if (status === 'approved' && l.comp_off) {
-      const emp = db.prepare('SELECT * FROM employees WHERE id = ?').get(l.employee_id);
-      const need = workingDays(db, emp, l.from_date, l.to_date).length;
-      const bal = compOffBalance(db, emp, getSettings(db), ctx.now(), l.id);
-      if (need > bal.balance) throw bad(`${emp.name} has only ${bal.balance} comp-off day(s) left; this request needs ${need}. Approve it as normal paid leave instead, or reject it.`);
-    }
-    db.prepare('UPDATE leave_requests SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?').run(status, req.admin.id, ctx.now(), l.id);
+    const status = req.body?.status;
+    const l = decideLeave(ctx, id(req.params.id), status, { adminId: req.admin.id });
     ctx.audit(req, `leave.${status}`, { id: l.id, employee_id: l.employee_id });
+    res.json({ ok: true });
+  });
+
+  // ---- leave approvers: employees who approve leave for one or more locations ----
+  r.get('/leave-approvers', (req, res) => {
+    const rows = db.prepare(
+      `SELECT e.id AS employee_id, e.code, e.name, e.active, b.id AS branch_id, b.name AS branch_name
+       FROM leave_approvers a JOIN employees e ON e.id = a.employee_id JOIN branches b ON b.id = a.branch_id ORDER BY e.name, b.name`,
+    ).all();
+    const by = new Map();
+    for (const r2 of rows) {
+      if (!by.has(r2.employee_id)) by.set(r2.employee_id, { employee_id: r2.employee_id, code: r2.code, name: r2.name, active: r2.active, branches: [] });
+      by.get(r2.employee_id).branches.push({ id: r2.branch_id, name: r2.branch_name });
+    }
+    res.json([...by.values()]);
+  });
+
+  // Sets the locations an employee approves leave for; an empty list removes them as an approver.
+  r.put('/leave-approvers/:employeeId', (req, res) => {
+    const emp = db.prepare('SELECT id, code, name FROM employees WHERE id = ? AND active = 1').get(id(req.params.employeeId));
+    if (!emp) throw notFound('Choose an active employee');
+    const ids = [...new Set((Array.isArray(req.body?.branch_ids) ? req.body.branch_ids : []).map(Number))];
+    for (const b of ids) if (!db.prepare('SELECT 1 FROM branches WHERE id = ?').get(b)) throw bad('Unknown location');
+    tx(db, () => {
+      db.prepare('DELETE FROM leave_approvers WHERE employee_id = ?').run(emp.id);
+      const ins = db.prepare('INSERT INTO leave_approvers (employee_id, branch_id) VALUES (?, ?)');
+      for (const b of ids) ins.run(emp.id, b);
+    });
+    const names = ids.map((b) => db.prepare('SELECT name FROM branches WHERE id = ?').get(b).name);
+    ctx.audit(req, ids.length ? 'leave_approver.set' : 'leave_approver.removed', { employee: emp.code, name: emp.name, locations: names });
     res.json({ ok: true });
   });
 
