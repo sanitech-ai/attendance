@@ -218,6 +218,7 @@ const pageType = (params) => (['staff', 'labour'].includes(params.get('type')) ?
 
 // Pick-lists go site by site (labourers marked), so people are easy to find.
 const bySite = (list) => [...list].sort((a, b) => a.branch_name.localeCompare(b.branch_name) || a.name.localeCompare(b.name));
+const byName = (list) => [...list].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.code.localeCompare(b.code));
 const empLabel = (e) => `${e.name} (${e.code})${e.category === 'labour' ? ' · labour' : ''}`;
 
 function employeeSelect(value, onChange, allLabel = 'All employees') {
@@ -762,7 +763,7 @@ async function leaveApproversCard() {
     title: a ? `Leave approver · ${a.name}` : 'Add a leave approver',
     fields: [
       a ? null : { name: 'employee_id', label: 'Employee', type: 'select', required: true,
-        options: bySite(A.employees.filter((e) => e.active && !list.some((x) => x.employee_id === e.id))).map((e) => ({ value: e.id, label: `${e.name} (${e.code}) — ${e.branch_name}` })) },
+        options: byName(A.employees.filter((e) => e.active && !list.some((x) => x.employee_id === e.id))).map((e) => ({ value: e.id, label: `${e.name} (${e.code}) — ${e.branch_name}` })) },
       { name: 'branch_ids', label: 'Approves leave for staff of', type: 'checks', value: (a?.branches || []).map((b) => String(b.id)),
         options: A.branches.filter((b) => b.active).map((b) => ({ value: String(b.id), label: b.name })) },
     ].filter(Boolean),
@@ -1740,7 +1741,7 @@ async function pageSettings(el, params) {
             fields: [
               { type: 'heading', label: 'They use their own staff login (Employee ID + PIN) — no new password. They can change all salary details, PF, advances and bonus/deductions, finalize payroll, correct attendance and approve or reject leaves. Revoke it here when the work is done.' },
               { name: 'employee_id', label: 'Employee', type: 'select', required: true,
-                options: bySite(A.employees.filter((e) => e.active && !taken.has(e.id))).map((e) => ({ value: e.id, label: `${e.name} (${e.code}) — ${e.branch_name}` })) },
+                options: byName(A.employees.filter((e) => e.active && !taken.has(e.id))).map((e) => ({ value: e.id, label: `${e.name} (${e.code}) — ${e.branch_name}` })) },
             ],
             submitLabel: 'Give payroll access',
             async onSubmit(v) {
