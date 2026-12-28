@@ -2,7 +2,7 @@
 const express = require('express');
 const { getSettings } = require('../db');
 const { shiftEndMs, computeRange, summarize, leaveTotals, compOffBalance, workingDays } = require('../attendance');
-const { decideLeave, approverBranches, requestForApprover } = require('../leaves');
+const { recommendLeave, approverBranches, requestForApprover } = require('../leaves');
 const { employeeSalary } = require('../payroll');
 const {
   bad, HttpError, istDate, istTime, haversineMeters, fmtKm, decodeDataUrl, requireDate, requireMonth, daysInMonth, hashSecret,
@@ -62,9 +62,11 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
   function approvalRows(approverId, where, limit = 200, order = 'l.from_date') {
     return db.prepare(
       `SELECT l.id, l.from_date, l.to_date, l.leave_type, l.comp_off, l.reason, l.status, l.created_at, l.decided_at,
+         l.rec_status, l.rec_at, r.name AS rec_by_name,
          e.id AS employee_id, e.code, e.name, b.name AS branch_name, COALESCE(a.name, de.name) AS decided_by_name
        FROM leave_requests l JOIN employees e ON e.id = l.employee_id JOIN branches b ON b.id = e.branch_id
        LEFT JOIN admins a ON a.id = l.decided_by LEFT JOIN employees de ON de.id = l.decided_by_employee
+       LEFT JOIN employees r ON r.id = l.rec_by_employee
        WHERE ${where} AND l.employee_id != ? AND e.branch_id IN (SELECT branch_id FROM leave_approvers WHERE employee_id = ?)
        ORDER BY ${order} LIMIT ?`,
     ).all(approverId, approverId, limit);
@@ -81,7 +83,11 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
     const since = ctx.now() - 45 * 86400000;
     res.json({
       locations: locations.map((b) => b.name),
-      pending: approvalRows(req.employee.id, "l.status = 'pending'").map(withDays),
+      // Waiting for their recommendation
+      pending: approvalRows(req.employee.id, "l.status = 'pending' AND l.rec_status IS NULL").map(withDays),
+      // Recommended, waiting for the admin's final approval (can still be changed)
+      recommended: approvalRows(req.employee.id, "l.status = 'pending' AND l.rec_status IS NOT NULL", 100, 'l.rec_at DESC, l.id DESC').map(withDays),
+      // Finalized by the admin recently
       recent: approvalRows(req.employee.id, `l.status IN ('approved', 'rejected') AND l.decided_at > ${Number(since)}`, 30, 'l.decided_at DESC, l.id DESC').map(withDays),
     });
   });
@@ -89,9 +95,9 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
   r.post('/approvals/:id/decision', (req, res) => {
     const status = req.body?.status;
     const l = requestForApprover(db, req.employee.id, Number(req.params.id));
-    decideLeave(ctx, l.id, status, { employeeId: req.employee.id });
-    ctx.audit(req, `leave.${status}`, { id: l.id, employee_id: l.employee_id, by_approver: req.employee.code });
-    res.json({ ok: true });
+    recommendLeave(ctx, l, status, req.employee.id);
+    ctx.audit(req, `leave.recommended_${status === 'approved' ? 'approval' : 'rejection'}`, { id: l.id, employee_id: l.employee_id, by_approver: req.employee.code });
+    res.json({ ok: true, final: false });
   });
 
   r.get('/me', (req, res) => {
@@ -109,7 +115,7 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
       payroll_access: !preview && !!db.prepare('SELECT 1 FROM admins WHERE employee_id = ?').get(req.employee.id),
       // Leave approver: the locations they approve leave for, and how many requests are waiting.
       approver_locations: approverBranches(db, req.employee.id).map((b) => b.name),
-      approvals_pending: approvalRows(req.employee.id, "l.status = 'pending'").length,
+      approvals_pending: approvalRows(req.employee.id, "l.status = 'pending' AND l.rec_status IS NULL").length,
       late_warnings: settings.late_warnings,
       late_max_minutes: settings.late_max_minutes,
       late_out_minutes: settings.late_out_minutes,
@@ -352,7 +358,10 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
   });
 
   r.get('/leaves', (req, res) => {
-    res.json(db.prepare('SELECT * FROM leave_requests WHERE employee_id = ? ORDER BY from_date DESC LIMIT 100').all(req.employee.id));
+    res.json(db.prepare(
+      `SELECT l.*, r.name AS rec_by_name FROM leave_requests l LEFT JOIN employees r ON r.id = l.rec_by_employee
+       WHERE l.employee_id = ? ORDER BY l.from_date DESC LIMIT 100`,
+    ).all(req.employee.id));
   });
 
   r.post('/leaves', (req, res) => {

@@ -311,6 +311,18 @@ function migrate(db) {
     // Set when a leave approver (an employee) decided the request instead of an admin.
     db.exec('ALTER TABLE leave_requests ADD COLUMN decided_by_employee INTEGER REFERENCES employees(id)');
   }
+  if (!db.prepare('PRAGMA table_info(leave_requests)').all().some((c) => c.name === 'rec_status')) {
+    // A leave approver's recommendation; the admin gives the final approval.
+    db.exec("ALTER TABLE leave_requests ADD COLUMN rec_status TEXT CHECK (rec_status IN ('approved', 'rejected'))");
+    db.exec('ALTER TABLE leave_requests ADD COLUMN rec_by_employee INTEGER REFERENCES employees(id)');
+    db.exec('ALTER TABLE leave_requests ADD COLUMN rec_at INTEGER');
+  }
+  // Decisions approvers made before this rule are turned into recommendations for the admin to finalize
+  // (not in months whose payroll is already finalized).
+  db.exec(`UPDATE leave_requests SET rec_status = status, rec_by_employee = decided_by_employee, rec_at = decided_at,
+             status = 'pending', decided_by_employee = NULL, decided_at = NULL
+           WHERE decided_by_employee IS NOT NULL AND status IN ('approved', 'rejected')
+             AND substr(from_date, 1, 7) NOT IN (SELECT month FROM payroll_runs) AND substr(to_date, 1, 7) NOT IN (SELECT month FROM payroll_runs)`);
   if (!db.prepare('PRAGMA table_info(audit_log)').all().some((c) => c.name === 'actor_name')) {
     db.exec('ALTER TABLE audit_log ADD COLUMN actor_name TEXT');
   }

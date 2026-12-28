@@ -732,8 +732,11 @@ async function pageLeaves(el, params) {
       { label: 'Type', render: (l) => (l.comp_off ? badge('Comp-off', 'info') : l.leave_type === 'paid' ? 'Paid' : 'Unpaid') },
       { label: 'Reason', render: (l) => l.reason || '—' },
       { label: 'Status', render: (l) => h('div', {}, badge(l.status, statusKind[l.status]),
+        l.rec_status && l.status === 'pending'
+          ? h('div', { class: 'small', style: { marginTop: '4px', fontWeight: 600, color: l.rec_status === 'approved' ? 'var(--ok)' : 'var(--bad)' } },
+            `${l.rec_by_name || 'Leave approver'} recommends ${l.rec_status === 'approved' ? 'approval' : 'rejection'}`) : '',
         l.decided_by_name && ['approved', 'rejected'].includes(l.status)
-          ? h('div', { class: 'small muted' }, `by ${l.decided_by_name}${l.decided_by_approver ? ' (leave approver)' : ''}`) : '') },
+          ? h('div', { class: 'small muted' }, `by ${l.decided_by_name}${l.decided_by_approver ? ' (leave approver)' : ''}${l.rec_status ? ` · ${l.rec_by_name || 'approver'} recommended ${l.rec_status === 'approved' ? 'approval' : 'rejection'}` : ''}`) : '') },
       { label: '', render: (l) => (l.status === 'cancelled' ? '' : h('div', { class: 'row' },
         l.status !== 'approved' ? h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Approve') : '',
         l.status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Reject') : '')) },
@@ -772,14 +775,14 @@ async function leaveApproversCard() {
       const empId = a ? a.employee_id : Number(v.employee_id);
       if (!v.branch_ids.length) throw new Error('Tick at least one location (or use Remove).');
       await api('PUT', `/api/admin/leave-approvers/${empId}`, { branch_ids: v.branch_ids.map(Number) });
-      toast('Leave approver saved. They approve requests in the Leaves tab of their staff app.');
+      toast('Leave approver saved. They review requests in the Leaves tab of their staff app; you give the final approval.');
       route();
       return true;
     },
   });
   return h('div', { class: 'card', style: { marginBottom: '16px' } },
     h('div', { class: 'spread' }, h('h2', {}, 'Leave approvers'), h('button', { class: 'btn btn-sm btn-primary', onclick: () => editApprover(null) }, '+ Add leave approver')),
-    h('p', { class: 'small muted' }, 'Employees who approve or reject leave for the staff of their locations, from the Leaves tab of their own staff app. They see only those leave requests — nothing else — and never decide their own. You can still decide or change any request here.'),
+    h('p', { class: 'small muted' }, 'Employees who review leave for the staff of their locations, from the Leaves tab of their own staff app. They can only recommend approval or rejection — nothing is final until you approve or reject it below. They see only those leave requests, nothing else, and never their own.'),
     list.length ? table([
       { label: 'Approver', render: (a) => h('div', {}, h('strong', {}, a.name), h('div', { class: 'small muted' }, a.code), a.active ? '' : badge('inactive', 'neutral')) },
       { label: 'Locations', render: (a) => a.branches.map((b) => b.name).join(', ') },

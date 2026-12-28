@@ -8,11 +8,9 @@ const { assertMonthOpen, notFound } = require('./common');
  * Approve or reject a leave request. Used by admins and by leave approvers (employees who approve
  * leave for the locations assigned to them). `by` is { adminId } or { employeeId }.
  */
-function decideLeave(ctx, leaveId, status, by) {
+function checkDecision(ctx, l, status) {
   const { db } = ctx;
   if (!['approved', 'rejected'].includes(status)) throw bad('Status must be approved or rejected');
-  const l = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(leaveId);
-  if (!l) throw notFound();
   if (!['pending', 'approved', 'rejected'].includes(l.status)) throw bad('This request was cancelled');
   for (const m of new Set([l.from_date.slice(0, 7), l.to_date.slice(0, 7)])) assertMonthOpen(db, m);
   if (status === 'approved' && l.comp_off) {
@@ -21,9 +19,26 @@ function decideLeave(ctx, leaveId, status, by) {
     const bal = compOffBalance(db, emp, getSettings(db), ctx.now(), l.id);
     if (need > bal.balance) throw bad(`${emp.name} has only ${bal.balance} comp-off day(s) left; this request needs ${need}. Approve it as normal paid leave instead, or reject it.`);
   }
-  db.prepare('UPDATE leave_requests SET status = ?, decided_by = ?, decided_by_employee = ?, decided_at = ? WHERE id = ?')
-    .run(status, by.adminId ?? null, by.employeeId ?? null, ctx.now(), l.id);
+}
+
+/** The final decision on a leave request — only admins make it. */
+function decideLeave(ctx, leaveId, status, by) {
+  const l = ctx.db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(leaveId);
+  if (!l) throw notFound();
+  checkDecision(ctx, l, status);
+  ctx.db.prepare('UPDATE leave_requests SET status = ?, decided_by = ?, decided_by_employee = NULL, decided_at = ? WHERE id = ?')
+    .run(status, by.adminId ?? null, ctx.now(), l.id);
   return l;
+}
+
+/**
+ * A leave approver's decision is only a recommendation: the request stays pending until an admin
+ * approves or rejects it. It can be changed until then.
+ */
+function recommendLeave(ctx, l, status, employeeId) {
+  if (l.status !== 'pending') throw new HttpError(409, `The admin has already ${l.status} this request — it can no longer be changed.`);
+  checkDecision(ctx, l, status);
+  ctx.db.prepare('UPDATE leave_requests SET rec_status = ?, rec_by_employee = ?, rec_at = ? WHERE id = ?').run(status, employeeId, ctx.now(), l.id);
 }
 
 /** Locations an employee approves leave for ([] when they are not a leave approver). */
@@ -41,4 +56,4 @@ function requestForApprover(db, approverId, leaveId) {
   return l;
 }
 
-module.exports = { decideLeave, approverBranches, requestForApprover };
+module.exports = { decideLeave, recommendLeave, approverBranches, requestForApprover };

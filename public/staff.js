@@ -187,7 +187,7 @@ async function renderHome(main) {
       h('button', { class: 'btn btn-primary punch-btn', onclick: () => punchFlow(kind, t) }, PUNCH_LABEL[kind],
         kind === 'OUT' && t.day.first_in ? h('div', { class: 'small', style: { fontWeight: 400 } }, `You punched in at ${t.day.first_in}${t.work_date !== todayIST() ? ` on ${fmtDate(t.work_date)}` : ''}`) : '')),
     S.me.approvals_pending ? h('button', { class: 'btn btn-block', style: { marginTop: '12px' }, onclick: () => { S.tab = 'leaves'; renderShell(); } },
-      `📋 ${S.me.approvals_pending} leave request${S.me.approvals_pending === 1 ? '' : 's'} waiting for your approval →`) : '',
+      `📋 ${S.me.approvals_pending} leave request${S.me.approvals_pending === 1 ? '' : 's'} waiting for your review →`) : '',
     t.missed_out && !t.on_duty ? h('div', { class: 'profile-block', style: { marginTop: '12px' } },
       h('strong', {}, `⚠ You did not punch out on ${fmtDate(t.missed_out.date)}.`),
       h('p', { class: 'small' }, 'Punch Out closes at midnight, so that day is marked as a half day. Your case will be reviewed by the admin at the end of the month. Always punch out at your site before you leave.')) : '',
@@ -237,35 +237,44 @@ async function renderHome(main) {
     h('div', { class: 'card' }, h('h2', {}, 'Punches'), timeline));
 }
 
-/** For leave approvers: requests from staff at their locations, to approve or reject. */
+/**
+ * For leave approvers: requests from staff at their locations. Their decision is a recommendation;
+ * the admin gives the final approval.
+ */
 function approvalsCard(appr, refresh) {
   const kindOf = (l) => (l.comp_off ? 'Comp-off' : l.leave_type === 'paid' ? 'Paid leave' : 'Unpaid leave');
   const when = (l) => (l.from_date === l.to_date ? fmtDate(l.from_date) : `${fmtDate(l.from_date)} → ${fmtDate(l.to_date)}`);
+  const recText = { approved: 'You recommended approval', rejected: 'You recommended rejection' };
   const decide = (l, status) => async (e) => {
     if (await run(() => api('POST', `${EMP}/approvals/${l.id}/decision`, { status }), e.currentTarget)) {
-      toast(`${l.name}: leave ${status}`);
+      toast(`${l.name}: ${status === 'approved' ? 'approval' : 'rejection'} recommended. The admin gives the final approval.`);
       refresh();
     }
   };
+  const head = (l) => [
+    h('div', { class: 'spread' }, h('strong', {}, l.name), h('span', { class: 'small muted' }, l.branch_name)),
+    h('div', {}, `${when(l)} · ${l.days} working day${l.days === 1 ? '' : 's'} · ${kindOf(l)}`),
+    l.reason ? h('div', { class: 'small muted' }, `“${l.reason}”`) : ''];
   return h('div', { class: 'card', style: { borderColor: 'var(--primary)' } },
-    h('h2', {}, `📋 Leave requests to approve (${appr.pending.length})`),
-    h('p', { class: 'small muted' }, `You approve leave for: ${appr.locations.join(', ')}.`),
+    h('h2', {}, `📋 Leave requests to review (${appr.pending.length})`),
+    h('p', { class: 'small muted' }, `For: ${appr.locations.join(', ')}. Your decision is a recommendation — the admin gives the final approval.`),
     appr.pending.length
-      ? h('ul', { class: 'reason-list' }, appr.pending.map((l) => h('li', {},
-        h('div', { class: 'spread' }, h('strong', {}, l.name), h('span', { class: 'small muted' }, l.branch_name)),
-        h('div', {}, `${when(l)} · ${l.days} working day${l.days === 1 ? '' : 's'} · ${kindOf(l)}`),
-        l.reason ? h('div', { class: 'small muted' }, `“${l.reason}”`) : '',
+      ? h('ul', { class: 'reason-list' }, appr.pending.map((l) => h('li', {}, ...head(l),
         h('div', { class: 'row', style: { marginTop: '8px' } },
-          h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Approve'),
-          h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Reject')))))
-      : h('p', { class: 'muted' }, 'Nothing waiting. 🎉'),
-    appr.recent.length ? h('details', { style: { marginTop: '8px' } }, h('summary', { class: 'small' }, `Recently decided (${appr.recent.length})`),
+          h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Recommend approval'),
+          h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Recommend rejection')))))
+      : h('p', { class: 'muted' }, 'Nothing waiting for you. 🎉'),
+    appr.recommended.length ? [
+      h('h3', { style: { marginTop: '14px' } }, `Waiting for the admin's final approval (${appr.recommended.length})`),
+      h('ul', { class: 'reason-list' }, appr.recommended.map((l) => h('li', {}, ...head(l),
+        h('div', { style: { marginTop: '4px' } }, badge(recText[l.rec_status], l.rec_status === 'approved' ? 'ok' : 'bad')),
+        h('div', { class: 'row', style: { marginTop: '6px' } },
+          l.rec_status !== 'approved' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'approved') }, 'Change to approval') : '',
+          l.rec_status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Change to rejection') : ''))))] : '',
+    appr.recent.length ? h('details', { style: { marginTop: '8px' } }, h('summary', { class: 'small' }, `Finalized by the admin (${appr.recent.length})`),
       h('ul', { class: 'reason-list' }, appr.recent.map((l) => h('li', {},
         h('div', { class: 'spread' }, h('span', {}, h('strong', {}, l.name), ` · ${when(l)}`), badge(l.status, l.status === 'approved' ? 'ok' : 'bad')),
-        h('div', { class: 'small muted' }, `${kindOf(l)}${l.decided_by_name ? ` · by ${l.decided_by_name}` : ''}`),
-        h('div', { class: 'row', style: { marginTop: '6px' } },
-          l.status !== 'approved' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'approved') }, 'Change to approved') : '',
-          l.status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Change to rejected') : ''))))) : '');
+        h('div', { class: 'small muted' }, `${kindOf(l)}${l.decided_by_name ? ` · final decision by ${l.decided_by_name}` : ''}${l.rec_status ? ` · you recommended ${l.rec_status === 'approved' ? 'approval' : 'rejection'}` : ''}`))))) : '');
 }
 
 function visitFlow(today) {
@@ -606,6 +615,8 @@ async function renderLeaves(main) {
           h('strong', {}, l.from_date === l.to_date ? fmtDate(l.from_date) : `${fmtDate(l.from_date)} → ${fmtDate(l.to_date)}`),
           badge(l.status, kind[l.status])),
         h('div', { class: 'small muted' }, `${l.comp_off ? 'Comp-off' : l.leave_type === 'paid' ? 'Paid leave' : 'Unpaid leave'}${l.reason ? ` · ${l.reason}` : ''}`),
+        l.status === 'pending' && l.rec_status ? h('div', { class: 'small', style: { marginTop: '4px' } },
+          `${l.rec_by_name || 'Your leave approver'} recommended ${l.rec_status === 'approved' ? 'approval' : 'rejection'} · waiting for final approval by the admin`) : '',
         l.status === 'pending' ? h('button', {
           class: 'btn btn-sm', style: { marginTop: '8px' },
           onclick: async (e) => { if (await run(() => api('POST', `${EMP}/leaves/${l.id}/cancel`), e.target)) renderShell(); },

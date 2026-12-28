@@ -670,6 +670,7 @@ module.exports = function adminRoutes(ctx) {
       db.prepare(`DELETE FROM verifications WHERE manager_id IN (${marks})`).run(...ids);
       db.prepare(`DELETE FROM leave_approvers WHERE employee_id IN (${marks})`).run(...ids);
       db.prepare(`UPDATE leave_requests SET decided_by_employee = NULL WHERE decided_by_employee IN (${marks})`).run(...ids);
+      db.prepare(`UPDATE leave_requests SET rec_by_employee = NULL WHERE rec_by_employee IN (${marks})`).run(...ids);
       db.prepare(`DELETE FROM sessions WHERE kind = 'employee' AND user_id IN (${marks})`).run(...ids);
       db.prepare(`DELETE FROM employees WHERE id IN (${marks})`).run(...ids);
     });
@@ -1310,10 +1311,12 @@ module.exports = function adminRoutes(ctx) {
   r.get('/leaves', (req, res) => {
     const status = req.query.status;
     res.json(db.prepare(
-      `SELECT l.*, e.code, e.name, b.name AS branch_name, COALESCE(a.name, de.name) AS decided_by_name, l.decided_by_employee IS NOT NULL AS decided_by_approver
+      `SELECT l.*, e.code, e.name, b.name AS branch_name, COALESCE(a.name, de.name) AS decided_by_name, l.decided_by_employee IS NOT NULL AS decided_by_approver,
+         rb.name AS rec_by_name
        FROM leave_requests l JOIN employees e ON e.id = l.employee_id LEFT JOIN branches b ON b.id = e.branch_id
        LEFT JOIN admins a ON a.id = l.decided_by LEFT JOIN employees de ON de.id = l.decided_by_employee
-       ${status ? 'WHERE l.status = ?' : ''} ORDER BY l.status = 'pending' DESC, l.from_date DESC LIMIT 300`,
+       LEFT JOIN employees rb ON rb.id = l.rec_by_employee
+       ${status ? 'WHERE l.status = ?' : ''} ORDER BY l.status = 'pending' DESC, l.rec_status IS NOT NULL DESC, l.from_date DESC LIMIT 300`,
     ).all(...(status ? [String(status)] : [])));
   });
 
