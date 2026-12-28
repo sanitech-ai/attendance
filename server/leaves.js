@@ -35,10 +35,12 @@ function decideLeave(ctx, leaveId, status, by) {
  * A leave approver's decision is only a recommendation: the request stays pending until an admin
  * approves or rejects it. It can be changed until then.
  */
-function recommendLeave(ctx, l, status, employeeId) {
+function recommendLeave(ctx, l, status, by) {
   if (l.status !== 'pending') throw new HttpError(409, `The admin has already ${l.status} this request — it can no longer be changed.`);
   checkDecision(ctx, l, status);
-  ctx.db.prepare('UPDATE leave_requests SET rec_status = ?, rec_by_employee = ?, rec_at = ? WHERE id = ?').run(status, employeeId, ctx.now(), l.id);
+  // by: { employeeId } for a leave approver, { adminId } for a payroll login.
+  ctx.db.prepare('UPDATE leave_requests SET rec_status = ?, rec_by_employee = ?, rec_by_admin = ?, rec_at = ? WHERE id = ?')
+    .run(status, by.employeeId ?? null, by.adminId ?? null, ctx.now(), l.id);
 }
 
 /** Locations an employee approves leave for ([] when they are not a leave approver). */

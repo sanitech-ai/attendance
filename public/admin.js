@@ -714,15 +714,16 @@ async function pageLeaves(el, params) {
   const curMonth = sum.rows[0]?.month || thisMonth();
   const mon = new Date(`${curMonth}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'short', timeZone: 'UTC' });
   const statusKind = { pending: 'warn', approved: 'ok', rejected: 'bad', cancelled: 'neutral' };
+  const payroll = isPayrollLogin(); // payroll logins only recommend; a full admin gives the final approval
   const decide = (l, s) => async (e) => {
     if (await run(() => api('POST', `/api/admin/leaves/${l.id}/decision`, { status: s }), e.currentTarget)) {
-      toast(`Leave ${s}`);
+      toast(payroll ? `${l.name}: ${s === 'approved' ? 'approval' : 'rejection'} recommended. The owner gives the final approval.` : `Leave ${s}`);
       route();
     }
   };
   el.replaceChildren(
     pageHead('Leave requests'),
-    isPayrollLogin() ? '' : await leaveApproversCard(),
+    payroll ? h('p', { class: 'small muted' }, 'Your decision on a leave request is a recommendation — the owner gives the final approval.') : await leaveApproversCard(),
     h('div', { class: 'toolbar' }, h('select', { onchange: (e) => go('leaves', { status: e.target.value }), 'aria-label': 'Status' },
       [['', 'All'], ['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['cancelled', 'Cancelled']]
         .map(([v, l]) => h('option', { value: v, selected: v === status }, l)))),
@@ -737,9 +738,13 @@ async function pageLeaves(el, params) {
             `${l.rec_by_name || 'Leave approver'} recommends ${l.rec_status === 'approved' ? 'approval' : 'rejection'}`) : '',
         l.decided_by_name && ['approved', 'rejected'].includes(l.status)
           ? h('div', { class: 'small muted' }, `by ${l.decided_by_name}${l.decided_by_approver ? ' (leave approver)' : ''}${l.rec_status ? ` · ${l.rec_by_name || 'approver'} recommended ${l.rec_status === 'approved' ? 'approval' : 'rejection'}` : ''}`) : '') },
-      { label: '', render: (l) => (l.status === 'cancelled' ? '' : h('div', { class: 'row' },
-        l.status !== 'approved' ? h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Approve') : '',
-        l.status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Reject') : '')) },
+      { label: '', render: (l) => (l.status === 'cancelled' ? '' : payroll
+        ? (l.status !== 'pending' ? '' : h('div', { class: 'row' },
+          l.rec_status !== 'approved' ? h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Recommend approval') : '',
+          l.rec_status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Recommend rejection') : ''))
+        : h('div', { class: 'row' },
+          l.status !== 'approved' ? h('button', { class: 'btn btn-sm btn-ok', onclick: decide(l, 'approved') }, 'Approve') : '',
+          l.status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Reject') : '')) },
     ], rows, { empty: 'No leave requests.' }),
     h('div', { class: 'spread', style: { margin: '24px 0 10px' } }, h('h2', {}, 'Leaves taken'),
       h('select', { style: { width: 'auto' }, onchange: (e) => go('leaves', { status, year: e.target.value }), 'aria-label': 'Year' },
@@ -1732,7 +1737,7 @@ async function pageSettings(el, params) {
             { name: 'password', label: 'Password (min 8 chars)', type: 'password', required: true, autocomplete: 'new-password' },
             { name: 'role', label: 'Access', type: 'select', value: 'full', options: [
               { value: 'full', label: 'Full admin — everything' },
-              { value: 'salary', label: 'Payroll — all salary details, PF, advances, bonus/deductions, finalize payroll; correct attendance; approve leaves' }] },
+              { value: 'salary', label: 'Payroll — all salary details, PF, advances, bonus/deductions, finalize payroll; correct attendance; recommend leaves' }] },
           ],
           async onSubmit(v) { await api('POST', '/api/admin/admins', v); route(); return true; },
         }) }, '+ Add admin'),
@@ -1742,7 +1747,7 @@ async function pageSettings(el, params) {
           formDialog({
             title: 'Give an employee payroll access',
             fields: [
-              { type: 'heading', label: 'They use their own staff login (Employee ID + PIN) — no new password. They can change all salary details, PF, advances and bonus/deductions, finalize payroll, correct attendance and approve or reject leaves. Revoke it here when the work is done.' },
+              { type: 'heading', label: 'They use their own staff login (Employee ID + PIN) — no new password. They can change all salary details, PF, advances and bonus/deductions, finalize payroll, correct attendance and recommend approval or rejection of leaves (you give the final approval). Revoke it here when the work is done.' },
               { name: 'employee_id', label: 'Employee', type: 'select', required: true,
                 options: byName(A.employees.filter((e) => e.active && !taken.has(e.id))).map((e) => ({ value: e.id, label: `${e.name} (${e.code}) — ${e.branch_name}` })) },
             ],

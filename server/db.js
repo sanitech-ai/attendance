@@ -317,6 +317,16 @@ function migrate(db) {
     db.exec('ALTER TABLE leave_requests ADD COLUMN rec_by_employee INTEGER REFERENCES employees(id)');
     db.exec('ALTER TABLE leave_requests ADD COLUMN rec_at INTEGER');
   }
+  if (!db.prepare('PRAGMA table_info(leave_requests)').all().some((c) => c.name === 'rec_by_admin')) {
+    // A payroll login's recommendation (payroll logins don't give final leave approvals either).
+    db.exec('ALTER TABLE leave_requests ADD COLUMN rec_by_admin INTEGER REFERENCES admins(id)');
+  }
+  // Leave decisions payroll logins made earlier become recommendations for the owner to finalize
+  // (not in months whose payroll is already finalized).
+  db.exec(`UPDATE leave_requests SET rec_status = status, rec_by_admin = decided_by, rec_at = decided_at,
+             status = 'pending', decided_by = NULL, decided_at = NULL
+           WHERE decided_by IN (SELECT id FROM admins WHERE role = 'salary') AND status IN ('approved', 'rejected')
+             AND substr(from_date, 1, 7) NOT IN (SELECT month FROM payroll_runs) AND substr(to_date, 1, 7) NOT IN (SELECT month FROM payroll_runs)`);
   // Decisions approvers made before this rule are turned into recommendations for the admin to finalize
   // (not in months whose payroll is already finalized).
   db.exec(`UPDATE leave_requests SET rec_status = status, rec_by_employee = decided_by_employee, rec_at = decided_at,

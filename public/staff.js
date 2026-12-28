@@ -244,7 +244,7 @@ async function renderHome(main) {
 function approvalsCard(appr, refresh) {
   const kindOf = (l) => (l.comp_off ? 'Comp-off' : l.leave_type === 'paid' ? 'Paid leave' : 'Unpaid leave');
   const when = (l) => (l.from_date === l.to_date ? fmtDate(l.from_date) : `${fmtDate(l.from_date)} → ${fmtDate(l.to_date)}`);
-  const recText = { approved: 'You recommended approval', rejected: 'You recommended rejection' };
+  const recText = (l) => `${l.rec_by_me ? 'You' : l.rec_by_name || 'Someone'} recommended ${l.rec_status === 'approved' ? 'approval' : 'rejection'}`;
   const decide = (l, status) => async (e) => {
     if (await run(() => api('POST', `${EMP}/approvals/${l.id}/decision`, { status }), e.currentTarget)) {
       toast(`${l.name}: ${status === 'approved' ? 'approval' : 'rejection'} recommended. The admin gives the final approval.`);
@@ -267,14 +267,14 @@ function approvalsCard(appr, refresh) {
     appr.recommended.length ? [
       h('h3', { style: { marginTop: '14px' } }, `Waiting for the admin's final approval (${appr.recommended.length})`),
       h('ul', { class: 'reason-list' }, appr.recommended.map((l) => h('li', {}, ...head(l),
-        h('div', { style: { marginTop: '4px' } }, badge(recText[l.rec_status], l.rec_status === 'approved' ? 'ok' : 'bad')),
+        h('div', { style: { marginTop: '4px' } }, badge(recText(l), l.rec_status === 'approved' ? 'ok' : 'bad')),
         h('div', { class: 'row', style: { marginTop: '6px' } },
           l.rec_status !== 'approved' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'approved') }, 'Change to approval') : '',
           l.rec_status !== 'rejected' ? h('button', { class: 'btn btn-sm', onclick: decide(l, 'rejected') }, 'Change to rejection') : ''))))] : '',
     appr.recent.length ? h('details', { style: { marginTop: '8px' } }, h('summary', { class: 'small' }, `Finalized by the admin (${appr.recent.length})`),
       h('ul', { class: 'reason-list' }, appr.recent.map((l) => h('li', {},
         h('div', { class: 'spread' }, h('span', {}, h('strong', {}, l.name), ` · ${when(l)}`), badge(l.status, l.status === 'approved' ? 'ok' : 'bad')),
-        h('div', { class: 'small muted' }, `${kindOf(l)}${l.decided_by_name ? ` · final decision by ${l.decided_by_name}` : ''}${l.rec_status ? ` · you recommended ${l.rec_status === 'approved' ? 'approval' : 'rejection'}` : ''}`))))) : '');
+        h('div', { class: 'small muted' }, `${kindOf(l)}${l.decided_by_name ? ` · final decision by ${l.decided_by_name}` : ''}${l.rec_status ? ` · ${recText(l).toLowerCase().replace(/^you /, 'you ')}` : ''}`))))) : '');
 }
 
 function visitFlow(today) {
@@ -663,7 +663,7 @@ async function renderMore(main) {
         h('dt', {}, 'Joined'), h('dd', {}, e.joined_on ? fmtDate(e.joined_on) : '—'))),
     S.me.payroll_access ? h('div', { class: 'card', style: { borderColor: 'var(--primary)' } },
       h('h2', {}, '💼 Payroll access'),
-      h('p', { class: 'small' }, 'The admin has given you access to salaries, payroll, attendance corrections and leave approvals.'),
+      h('p', { class: 'small' }, 'The admin has given you access to salaries, payroll and attendance corrections, and to recommend on leave requests.'),
       h('button', { class: 'btn btn-primary btn-block', onclick: async (ev) => {
         if (await run(() => api('POST', `${EMP}/payroll-session`), ev.currentTarget)) location.href = '/admin';
       } }, 'Open payroll')) : '',

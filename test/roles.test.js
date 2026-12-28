@@ -63,7 +63,7 @@ test('staff only ever see their own records: no team view, no other people\'s se
   assert.equal((await mgr('GET', '/api/admin/employees')).status, 401);
 });
 
-test('payroll login: changes pay, corrects attendance, decides leaves, nothing else', async (t) => {
+test('payroll login: changes pay, corrects attendance, recommends on leaves, nothing else', async (t) => {
   const s = await startServer(ist('2026-10-05', '08:00'));
   t.after(() => s.close());
   const owner = s.client();
@@ -94,8 +94,23 @@ test('payroll login: changes pay, corrects attendance, decides leaves, nothing e
   assert.equal((await acc('POST', '/api/admin/punches/fix-order', { employee_id: emp, month: '2026-10' })).status, 200);
   const ravi = s.client(); await ravi('POST', '/api/employee/login', { code: 'E1', pin: '1234' });
   const leave = (await ravi('POST', '/api/employee/leaves', { from_date: '2026-10-07', to_date: '2026-10-07', leave_type: 'paid', reason: 'family' })).data;
-  assert.equal((await acc('POST', `/api/admin/leaves/${leave.id}/decision`, { status: 'approved' })).status, 200);
-  assert.equal((await owner('GET', '/api/admin/leaves')).data[0].status, 'approved');
+  // Leave: a payroll login only recommends; the owner gives the final approval
+  const rec = await acc('POST', `/api/admin/leaves/${leave.id}/decision`, { status: 'approved' });
+  assert.deepEqual([rec.status, rec.data.final], [200, false]);
+  let lv = (await owner('GET', '/api/admin/leaves')).data[0];
+  assert.deepEqual([lv.status, lv.rec_status, lv.rec_by_name], ['pending', 'approved', 'Suresh']);
+  assert.deepEqual((await ravi('GET', '/api/employee/leaves')).data.map((x) => [x.status, x.rec_by_name]), [['pending', 'Suresh']]);
+  assert.equal((await owner('POST', `/api/admin/leaves/${leave.id}/decision`, { status: 'approved' })).status, 200);
+  lv = (await owner('GET', '/api/admin/leaves')).data[0];
+  assert.deepEqual([lv.status, lv.decided_by_name], ['approved', 'Owner']);
+  assert.equal((await acc('POST', `/api/admin/leaves/${leave.id}/decision`, { status: 'rejected' })).status, 409, 'final: he can no longer change it');
+  // A leave decision a payroll login made before this rule becomes a recommendation on update
+  const accId = (await owner('GET', '/api/admin/admins')).data.find((x) => x.username === 'accounts').id;
+  const old = (await ravi('POST', '/api/employee/leaves', { from_date: '2026-10-20', to_date: '2026-10-20', leave_type: 'paid' })).data.id;
+  s.db.prepare("UPDATE leave_requests SET status = 'rejected', decided_by = ?, decided_at = 1 WHERE id = ?").run(accId, old);
+  require('../server/db').openDb(require('node:path').join(s.dataDir, 'attendance.db')).close();
+  lv = (await owner('GET', '/api/admin/leaves')).data.find((x) => x.id === old);
+  assert.deepEqual([lv.status, lv.rec_status, lv.rec_by_name], ['pending', 'rejected', 'Suresh']);
   // Edit pay entries in place, change salary details, finalize and reopen payroll
   const adj = (await acc('GET', '/api/admin/adjustments?month=2026-10')).data[0];
   assert.equal((await acc('PUT', `/api/admin/adjustments/${adj.id}`, { amount: 750, label: 'Diwali bonus' })).status, 200);

@@ -62,14 +62,14 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
   function approvalRows(approverId, where, limit = 200, order = 'l.from_date') {
     return db.prepare(
       `SELECT l.id, l.from_date, l.to_date, l.leave_type, l.comp_off, l.reason, l.status, l.created_at, l.decided_at,
-         l.rec_status, l.rec_at, r.name AS rec_by_name,
+         l.rec_status, l.rec_at, COALESCE(r.name, ra.name) AS rec_by_name, l.rec_by_employee = ? AS rec_by_me,
          e.id AS employee_id, e.code, e.name, b.name AS branch_name, COALESCE(a.name, de.name) AS decided_by_name
        FROM leave_requests l JOIN employees e ON e.id = l.employee_id JOIN branches b ON b.id = e.branch_id
        LEFT JOIN admins a ON a.id = l.decided_by LEFT JOIN employees de ON de.id = l.decided_by_employee
-       LEFT JOIN employees r ON r.id = l.rec_by_employee
+       LEFT JOIN employees r ON r.id = l.rec_by_employee LEFT JOIN admins ra ON ra.id = l.rec_by_admin
        WHERE ${where} AND l.employee_id != ? AND e.branch_id IN (SELECT branch_id FROM leave_approvers WHERE employee_id = ?)
        ORDER BY ${order} LIMIT ?`,
-    ).all(approverId, approverId, limit);
+    ).all(approverId, approverId, approverId, limit);
   }
 
   // Leave approvers see and decide requests from staff at their locations, from their staff app.
@@ -95,7 +95,7 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
   r.post('/approvals/:id/decision', (req, res) => {
     const status = req.body?.status;
     const l = requestForApprover(db, req.employee.id, Number(req.params.id));
-    recommendLeave(ctx, l, status, req.employee.id);
+    recommendLeave(ctx, l, status, { employeeId: req.employee.id });
     ctx.audit(req, `leave.recommended_${status === 'approved' ? 'approval' : 'rejection'}`, { id: l.id, employee_id: l.employee_id, by_approver: req.employee.code });
     res.json({ ok: true, final: false });
   });
@@ -359,7 +359,8 @@ module.exports = function employeeRoutes(ctx, { preview = false } = {}) {
 
   r.get('/leaves', (req, res) => {
     res.json(db.prepare(
-      `SELECT l.*, r.name AS rec_by_name FROM leave_requests l LEFT JOIN employees r ON r.id = l.rec_by_employee
+      `SELECT l.*, COALESCE(r.name, ra.name) AS rec_by_name FROM leave_requests l
+       LEFT JOIN employees r ON r.id = l.rec_by_employee LEFT JOIN admins ra ON ra.id = l.rec_by_admin
        WHERE l.employee_id = ? ORDER BY l.from_date DESC LIMIT 100`,
     ).all(req.employee.id));
   });

@@ -3,7 +3,7 @@ const express = require('express');
 const { getSettings, tx } = require('../db');
 const { computeRange, summarize, leaveTotals, compOffBalance } = require('../attendance');
 const { computePayroll } = require('../payroll');
-const { decideLeave } = require('../leaves');
+const { decideLeave, recommendLeave } = require('../leaves');
 const { planImport, randomPin } = require('../importer');
 const { resolveMapsLink, placeName } = require('../maps');
 const {
@@ -242,6 +242,7 @@ module.exports = function adminRoutes(ctx) {
         ['leave_requests', 'decided_by'], ['documents', 'reviewed_by'], ['payroll_runs', 'finalized_by']]) {
         db.prepare(`UPDATE ${table} SET ${col} = NULL WHERE ${col} = ?`).run(adminId);
       }
+      db.prepare('UPDATE leave_requests SET rec_by_admin = NULL WHERE rec_by_admin = ?').run(adminId);
       db.prepare("DELETE FROM sessions WHERE kind = 'admin' AND user_id = ?").run(adminId);
       db.prepare('DELETE FROM admins WHERE id = ?').run(adminId);
     });
@@ -1312,19 +1313,27 @@ module.exports = function adminRoutes(ctx) {
     const status = req.query.status;
     res.json(db.prepare(
       `SELECT l.*, e.code, e.name, b.name AS branch_name, COALESCE(a.name, de.name) AS decided_by_name, l.decided_by_employee IS NOT NULL AS decided_by_approver,
-         rb.name AS rec_by_name
+         COALESCE(rb.name, ra.name) AS rec_by_name
        FROM leave_requests l JOIN employees e ON e.id = l.employee_id LEFT JOIN branches b ON b.id = e.branch_id
        LEFT JOIN admins a ON a.id = l.decided_by LEFT JOIN employees de ON de.id = l.decided_by_employee
-       LEFT JOIN employees rb ON rb.id = l.rec_by_employee
+       LEFT JOIN employees rb ON rb.id = l.rec_by_employee LEFT JOIN admins ra ON ra.id = l.rec_by_admin
        ${status ? 'WHERE l.status = ?' : ''} ORDER BY l.status = 'pending' DESC, l.rec_status IS NOT NULL DESC, l.from_date DESC LIMIT 300`,
     ).all(...(status ? [String(status)] : [])));
   });
 
   r.post('/leaves/:id/decision', (req, res) => {
     const status = req.body?.status;
+    // A payroll login only recommends; a full admin gives the final approval.
+    if (req.admin.role === 'salary') {
+      const l = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id(req.params.id));
+      if (!l) throw notFound();
+      recommendLeave(ctx, l, status, { adminId: req.admin.id });
+      ctx.audit(req, `leave.recommended_${status === 'approved' ? 'approval' : 'rejection'}`, { id: l.id, employee_id: l.employee_id });
+      return res.json({ ok: true, final: false });
+    }
     const l = decideLeave(ctx, id(req.params.id), status, { adminId: req.admin.id });
     ctx.audit(req, `leave.${status}`, { id: l.id, employee_id: l.employee_id });
-    res.json({ ok: true });
+    res.json({ ok: true, final: true });
   });
 
   // ---- leave approvers: employees who approve leave for one or more locations ----
